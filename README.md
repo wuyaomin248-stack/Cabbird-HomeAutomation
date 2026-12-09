@@ -40,7 +40,7 @@ cmake --build .build/windows-vs2022 --config RelWithDebInfo --target HomeAutomat
 
 ## 验证与已知问题
 
-本次源码验证：`1.2.0+local.crafting.5` 目标构建通过，46 项制作／订单行为断言通过，本地化检查 181/181，`cabbird-plugin validate` 通过。发布包和远端文件将在下方 Release 发布后核验。
+本次源码验证：`1.2.0+local.crafting.5` 目标构建通过，46 项制作／订单行为断言通过，本地化检查 181/181，`cabbird-plugin validate` 通过。公开 `main` 的 19 个文件已逐项对照 Git blob SHA；Release [`v1.2.0-crafting.5`](https://github.com/wuyaomin248-stack/Cabbird-HomeAutomation/releases/tag/v1.2.0-crafting.5) 提供 Windows x64 预编译包。
 
 尚待实机逐项操作：真实制作下单、刷新订单、缺料快捷跳转、完成后领取、实际订单交付及奖励到账；客户端区域和更新版本也需分别验证。完整清单见 [`docs/已知问题.md`](docs/已知问题.md)。
 

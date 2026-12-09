@@ -1,0 +1,14 @@
+# Local builds and compiled outputs
+out/
+.build/
+*.dll
+*.lib
+*.obj
+*.pdb
+*.zip
+
+# Local game or user data
+config/
+logs/
+runtime/
+GameAssembly.dll

@@ -1,52 +1,26 @@
-# HomeAutomation · 家园自动化
+# HomeAutomation 路 瀹跺洯鑷姩鍖?
+闈㈠悜銆婅摑鑹叉槦鍘燂細鏃呰埃銆嬬殑闈炲畼鏂?Cabbird 鎻掍欢婧愮爜锛屾暣鍚堝啘鐢般€佺墽鍦恒€佺煶纾ㄣ€佺啍鐐夛紡鍔犲伐鍙板埗浣滃拰瀹跺洯璁㈠崟浜や粯銆傚綋鍓嶆湰鍦版簮鐮佺増鏈細`1.3.0+local.plans.1`锛涙鏈湴鏀硅繘鐗堟湰灏氭湭鍙戝竷鍒?GitHub锛屽叕寮€鏈€鏂?Release 浠嶄负 `v1.2.0-crafting.5`銆?
+> 鏈粨搴撴彁渚涙簮鐮佷笌 Windows x64 棰勭紪璇戞彃浠跺寘銆傛埅鍥炬槸鐢ㄦ埛鎻愪緵鐨勬敼鐗堝墠鐣岄潰鍙傝€冨浘锛屼笉浠ｈ〃褰撳墠鐗堟湰鐨勫疄鏈烘埅鍥俱€?
+![鏀圭増鍓嶇殑瀹跺洯鑷姩鍖栧埗浣滅晫闈㈠弬鑰冨浘](assets/home-automation-before-redesign.png)
 
-面向《蓝色星原：旅谣》的非官方 Cabbird 插件源码，整合农田、牧场、石磨、熔炉／加工台制作和家园订单交付。当前本地源码版本：`1.3.0+local.plans.1`；此本地改进版本尚未发布到 GitHub，公开最新 Release 仍为 `v1.2.0-crafting.5`。
+## 鍏堜笅杞戒娇鐢?
+1. [Releases](https://github.com/wuyaomin248-stack/Cabbird-HomeAutomation/releases/latest) 褰撳墠鎻愪緵鏃х増 `1.2.0-crafting.5`銆傛湰鍦板紑鍙戠増 `1.3.0+local.plans.1` 璇蜂娇鐢?Cabbird 婧愮爜鐨?`.build\windows-vs2022\package\HomeAutomation\`锛屾湰杞湭鍙戝竷鏂扮殑 GitHub Release銆?2. 纭鐩爣鐩綍鏈?`HomeAutomation` 鏂囦欢澶癸紱涓嶈鍙鍒?DLL銆?3. 閫€鍑烘父鎴忥紝鎶婃暣涓?`HomeAutomation` 鏂囦欢澶瑰鍒跺埌 `Cabbird\plugins\HomeAutomation\`銆傜郴缁熻闂鐩栨椂閫夋嫨瑕嗙洊鏂囦欢锛涗笉瑕佸垹闄?`Cabbird\config\plugins\cabbird.home-automation\` 涓嬬殑涓汉璁剧疆銆?4. 鍚姩 Cabbird 鍜屾父鎴忥紝鍦?Cabbird 鐨勬彃浠剁鐞嗛〉鍚敤 **Home Automation**锛屾墦寮€鎻掍欢绐楀彛銆?5. 鍦?**鍒朵綔** 椤甸€夆€滅啍鐐変笌鍔犲伐鍙扳€濇垨鈥滅煶纾ㄢ€濓紱鍦?**瀹跺洯璁㈠崟** 椤垫鏌ュ簱瀛橈紝闇€瑕佽ˉ璐ф椂鐢ㄥ搴旀潗鏂欐梺鐨勫埗浣滄寜閽烦鍥炲尮閰嶉厤鏂广€?
+璇︾粏鍥炬枃姝ラ瑙?[`docs/浣跨敤鏁欑▼.md`](docs/浣跨敤鏁欑▼.md)銆?
+## 鍔熻兘娴佺▼
 
-> 本仓库提供源码与 Windows x64 预编译插件包。截图是用户提供的改版前界面参考图，不代表当前版本的实机截图。
-
-![改版前的家园自动化制作界面参考图](assets/home-automation-before-redesign.png)
-
-## 先下载使用
-
-1. [Releases](https://github.com/wuyaomin248-stack/Cabbird-HomeAutomation/releases/latest) 当前提供旧版 `1.2.0-crafting.5`。本地开发版 `1.3.0+local.plans.1` 请使用 Cabbird 源码的 `.build\windows-vs2022\package\HomeAutomation\`，本轮未发布新的 GitHub Release。
-2. 确认目标目录有 `HomeAutomation` 文件夹；不要只复制 DLL。
-3. 退出游戏，把整个 `HomeAutomation` 文件夹复制到 `Cabbird\plugins\HomeAutomation\`。系统询问覆盖时选择覆盖文件；不要删除 `Cabbird\config\plugins\cabbird.home-automation\` 下的个人设置。
-4. 启动 Cabbird 和游戏，在 Cabbird 的插件管理页启用 **Home Automation**，打开插件窗口。
-5. 在 **制作** 页选“熔炉与加工台”或“石磨”；在 **家园订单** 页检查库存，需要补货时用对应材料旁的制作按钮跳回匹配配方。
-
-详细图文步骤见 [`docs/使用教程.md`](docs/使用教程.md)。
-
-## 功能流程
-
-- **制作：** 选择建筑 → 搜索并选择配方 → 选择替代材料 → 设置数量或点 MAX → 查看库存／消耗 → 开始生产，或加入可保存的多建筑生产计划 → 按库存与队列容量分批执行 → 查看队列并领取产物。
-- **订单：** 刷新订单 → 对照所需材料与库存 → 缺料时跳到匹配的制作配方 → 完成生产并领取 → 回订单页确认材料 → 交付。
-- 交付按钮仅在订单仍未完成且库存满足时启用。提交结果不明时先刷新订单确认状态，不会自动重复提交。
-- 农田可选保留原作物、指定库存种子或选库存最多种子；单次播种只占用一块空地，自动补种沿用原种子优先策略；牧场和石磨保留原有功能与设置。
-- 生产计划可保存多建筑目标、保留材料库存；每批下单必须匹配新队列记录才扣减目标，确认超时暂停，支持停止与重跑；计划领取可单独开关。自动领取制作产物默认关闭。
-
-## 从源码构建
-
-普通使用者优先下载预编译包。自己构建时需要 Windows x64、Visual Studio 2022 C++ 工具链、Windows SDK、CMake，以及 Cabbird v1.3.0 源码：
-
-1. 获取 [Cabbird v1.3.0](https://github.com/CabbirdAP/Cabbird/tree/v1.3.0) 源码并解压。
-2. 把本仓库的 `HomeAutomation` 目录复制到该源码的 `plugins\HomeAutomation\`，覆盖同名插件文件。
-3. 在 Developer PowerShell for VS 2022 中进入 Cabbird 源码根目录，执行：
-
+- **鍒朵綔锛?* 閫夋嫨寤虹瓚 鈫?鎼滅储骞堕€夋嫨閰嶆柟 鈫?閫夋嫨鏇夸唬鏉愭枡 鈫?璁剧疆鏁伴噺鎴栫偣 MAX 鈫?鏌ョ湅搴撳瓨锛忔秷鑰?鈫?寮€濮嬬敓浜э紝鎴栧姞鍏ュ彲淇濆瓨鐨勫寤虹瓚鐢熶骇璁″垝 鈫?鎸夊簱瀛樹笌闃熷垪瀹归噺鍒嗘壒鎵ц 鈫?鏌ョ湅闃熷垪骞堕鍙栦骇鐗┿€?- **璁㈠崟锛?* 鍒锋柊璁㈠崟 鈫?瀵圭収鎵€闇€鏉愭枡涓庡簱瀛?鈫?缂烘枡鏃惰烦鍒板尮閰嶇殑鍒朵綔閰嶆柟 鈫?瀹屾垚鐢熶骇骞堕鍙?鈫?鍥炶鍗曢〉纭鏉愭枡 鈫?浜や粯銆?- 浜や粯鎸夐挳浠呭湪璁㈠崟浠嶆湭瀹屾垚涓斿簱瀛樻弧瓒虫椂鍚敤銆傛彁浜ょ粨鏋滀笉鏄庢椂鍏堝埛鏂拌鍗曠‘璁ょ姸鎬侊紝涓嶄細鑷姩閲嶅鎻愪氦銆?- 鍐滅敯鍙€変繚鐣欏師浣滅墿銆佹寚瀹氬簱瀛樼瀛愭垨閫夊簱瀛樻渶澶氱瀛愶紱鍗曟鎾鍙崰鐢ㄤ竴鍧楃┖鍦帮紝鑷姩琛ョ娌跨敤鍘熺瀛愪紭鍏堢瓥鐣ワ紱鐗у満鍜岀煶纾ㄤ繚鐣欏師鏈夊姛鑳戒笌璁剧疆銆?- 鐢熶骇璁″垝鍙繚瀛樺寤虹瓚鐩爣銆佷繚鐣欐潗鏂欏簱瀛橈紱姣忔壒涓嬪崟蹇呴』鍖归厤鏂伴槦鍒楄褰曟墠鎵ｅ噺鐩爣锛岀‘璁よ秴鏃舵殏鍋滐紝鏀寔鍋滄涓庨噸璺戯紱璁″垝棰嗗彇鍙崟鐙紑鍏炽€傝嚜鍔ㄩ鍙栧埗浣滀骇鐗╅粯璁ゅ叧闂€?
+## 浠庢簮鐮佹瀯寤?
+鏅€氫娇鐢ㄨ€呬紭鍏堜笅杞介缂栬瘧鍖呫€傝嚜宸辨瀯寤烘椂闇€瑕?Windows x64銆乂isual Studio 2022 C++ 宸ュ叿閾俱€乄indows SDK銆丆Make锛屼互鍙?Cabbird v1.5.1 婧愮爜锛?
+1. 鑾峰彇 [Cabbird v1.5.1](https://github.com/CabbirdAP/Cabbird/tree/v1.5.1) 婧愮爜骞惰В鍘嬨€?2. 鎶婃湰浠撳簱鐨?`HomeAutomation` 鐩綍澶嶅埗鍒拌婧愮爜鐨?`plugins\HomeAutomation\`锛岃鐩栧悓鍚嶆彃浠舵枃浠躲€?3. 鍦?Developer PowerShell for VS 2022 涓繘鍏?Cabbird 婧愮爜鏍圭洰褰曪紝鎵ц锛?
 ```powershell
 cmake --preset windows-vs2022
 cmake --build .build/windows-vs2022 --config RelWithDebInfo --target HomeAutomation
 ```
 
-4. 构建包位于 `.build\windows-vs2022\package\HomeAutomation\`；把整个目录复制为运行目录下的 `Cabbird\plugins\HomeAutomation\`。
-
-## 验证与已知问题
-
-本地 `1.3.0+local.plans.1` 目标构建通过；68 项生产算法回归与 152 项面板调度／UI 边界回归通过；`cabbird-plugin validate` 通过。DLL 为 x64，唯一导出 `CabbirdPluginEntryV1`，TLS 目录为空，SHA256 `e1d6eba28df21025100d890f6690b1da07398c68027d3012cc3dfaa2bb4bc272`。180 个源码引用的本地化键与简繁 198 键目录、占位符及服务声明检查通过。安装已更新；真实补种、生产计划、领取和订单交付仍需逐项实机确认。
-
-尚待实机逐项操作：真实制作下单、刷新订单、缺料快捷跳转、完成后领取、实际订单交付及奖励到账；客户端区域和更新版本也需分别验证。完整清单见 [`docs/已知问题.md`](docs/已知问题.md)。
-
-## 免责声明与来源
-
-本项目不是《蓝色星原：旅谣》或 Cabbird 上游官方产品，不代表游戏开发商、发行商或 Cabbird 上游。插件会调用游戏提供的家园功能请求，结果由游戏客户端／服务端决定；游戏更新、客户端差异、网络与账号状态都可能导致行为变化。软件按“现状”提供，不承诺无故障、奖励到账或账号处置结果。使用者需自行判断是否符合适用规则。详见 [`免责声明.md`](免责声明.md) 和 [`NOTICE.md`](NOTICE.md)。
-
-插件代码按 **AGPL-3.0-only** 发布，见 [`LICENSE`](LICENSE)。游戏名称、美术和截图中游戏画面归其各自权利人所有。
+4. 鏋勫缓鍖呬綅浜?`.build\windows-vs2022\package\HomeAutomation\`锛涙妸鏁翠釜鐩綍澶嶅埗涓鸿繍琛岀洰褰曚笅鐨?`Cabbird\plugins\HomeAutomation\`銆?
+## 楠岃瘉涓庡凡鐭ラ棶棰?
+鏈湴 `1.3.0+local.plans.1` 鐩爣鏋勫缓閫氳繃锛?8 椤圭敓浜х畻娉曞洖褰掍笌 152 椤归潰鏉胯皟搴︼紡UI 杈圭晫鍥炲綊閫氳繃锛沗cabbird-plugin validate` 閫氳繃銆侱LL 涓?x64锛屽敮涓€瀵煎嚭 `CabbirdPluginEntryV1`锛孴LS 鐩綍涓虹┖锛孲HA256 `e1d6eba28df21025100d890f6690b1da07398c68027d3012cc3dfaa2bb4bc272`銆?80 涓簮鐮佸紩鐢ㄧ殑鏈湴鍖栭敭涓庣畝绻?198 閿洰褰曘€佸崰浣嶇鍙婃湇鍔″０鏄庢鏌ラ€氳繃銆傚畨瑁呭凡鏇存柊锛涚湡瀹炶ˉ绉嶃€佺敓浜ц鍒掋€侀鍙栧拰璁㈠崟浜や粯浠嶉渶閫愰」瀹炴満纭銆?
+灏氬緟瀹炴満閫愰」鎿嶄綔锛氱湡瀹炲埗浣滀笅鍗曘€佸埛鏂拌鍗曘€佺己鏂欏揩鎹疯烦杞€佸畬鎴愬悗棰嗗彇銆佸疄闄呰鍗曚氦浠樺強濂栧姳鍒拌处锛涘鎴风鍖哄煙鍜屾洿鏂扮増鏈篃闇€鍒嗗埆楠岃瘉銆傚畬鏁存竻鍗曡 [`docs/宸茬煡闂.md`](docs/宸茬煡闂.md)銆?
+## 鍏嶈矗澹版槑涓庢潵婧?
+鏈」鐩笉鏄€婅摑鑹叉槦鍘燂細鏃呰埃銆嬫垨 Cabbird 涓婃父瀹樻柟浜у搧锛屼笉浠ｈ〃娓告垙寮€鍙戝晢銆佸彂琛屽晢鎴?Cabbird 涓婃父銆傛彃浠朵細璋冪敤娓告垙鎻愪緵鐨勫鍥姛鑳借姹傦紝缁撴灉鐢辨父鎴忓鎴风锛忔湇鍔＄鍐冲畾锛涙父鎴忔洿鏂般€佸鎴风宸紓銆佺綉缁滀笌璐﹀彿鐘舵€侀兘鍙兘瀵艰嚧琛屼负鍙樺寲銆傝蒋浠舵寜鈥滅幇鐘垛€濇彁渚涳紝涓嶆壙璇烘棤鏁呴殰銆佸鍔卞埌璐︽垨璐﹀彿澶勭疆缁撴灉銆備娇鐢ㄨ€呴渶鑷鍒ゆ柇鏄惁绗﹀悎閫傜敤瑙勫垯銆傝瑙?[`鍏嶈矗澹版槑.md`](鍏嶈矗澹版槑.md) 鍜?[`NOTICE.md`](NOTICE.md)銆?
+鎻掍欢浠ｇ爜鎸?**AGPL-3.0-only** 鍙戝竷锛岃 [`LICENSE`](LICENSE)銆傛父鎴忓悕绉般€佺編鏈拰鎴浘涓父鎴忕敾闈㈠綊鍏跺悇鑷潈鍒╀汉鎵€鏈夈€?

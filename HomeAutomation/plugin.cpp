@@ -13,7 +13,7 @@
 #include <mutex>
 
 namespace cabbird::plugins::home {
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, water, harvest, replant, ranch, collect)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, water, harvest, replant, ranch, collect, seedMode, seedItem)
 }
 
 namespace {
@@ -179,6 +179,35 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1* ui) noexcept {
             toggle("settings.replant", "Auto replant", &Settings::replant);
             toggle("settings.ranch", "Auto collect ranch", &Settings::ranch);
             toggle("settings.collect", "Auto collect home rewards", &Settings::collect);
+            const auto saveSeeds = [&] {
+                std::scoped_lock lock(c.mutex);
+                c.settings.seedMode = settings.seedMode;
+                c.settings.seedItem = settings.seedItem;
+                c.config.Queue(Json(c.settings));
+            };
+            const char* modeKeys[]{"farm.seed.previous", "farm.seed.selected", "farm.seed.stock"};
+            const char* modeLabels[]{"Previous crop", "Choose seed", "Most abundant seed"};
+            for (int mode{}; mode < 3; ++mode) {
+                const auto label = c.text.Text(modeKeys[mode], modeLabels[mode]);
+                bool clicked{};
+                if (ui->button_selected) clicked = ui->button_selected(ui->user, StringView(label), 0, 0, settings.seedMode == mode, 1) != 0;
+                else clicked = ui->button_enabled(ui->user, StringView((settings.seedMode == mode ? "> " : "") + label), 0, 0, 1) != 0;
+                if (clicked) { settings.seedMode = mode; saveSeeds(); }
+            }
+            if (settings.seedMode == 1) {
+                bool selectedFound{};
+                for (const auto& seed : reading.seeds) {
+                    const auto count = std::to_string(seed.count);
+                    const auto name = seed.name.empty() ? std::to_string(seed.item) : seed.name;
+                    const std::string_view args[]{name, count};
+                    const auto label = c.text.Format("farm.seed.choice", "{0} / stock {1}", args) + "##seed-" + std::to_string(seed.item);
+                    selectedFound = selectedFound || settings.seedItem == seed.item;
+                    if (ui->button_enabled(ui->user, StringView((settings.seedItem == seed.item ? "> " : "") + label), 0, 0, 1)) {
+                        settings.seedItem = seed.item; saveSeeds();
+                    }
+                }
+                if (!selectedFound) ui->text(ui->user, StringView(c.text.Text("farm.seed.missing", "Choose an in-stock seed before planting")));
+            }
             if (ui->button_enabled(ui->user, StringView(c.text.Text("action.farm", "Water, harvest and replant")), 0, 0, reading.valid))
                 c.farmRequested.store(true);
             if (ui->button_enabled(ui->user, StringView(c.text.Text("action.collect", "Collect home rewards")), 0, 0, reading.valid))
@@ -262,9 +291,13 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
             !c->lifecycle->register_stop_cleanup || !c->lifecycle->unregister_stop_cleanup)
             return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
         const auto boolean = Json{{"type", "boolean"}};
-        auto configured = c->config.Bind(host, "home-automation-settings", ObjectSchema({
+        auto schema = ObjectSchema({
             {"water", boolean}, {"harvest", boolean}, {"replant", boolean},
-            {"ranch", boolean}, {"collect", boolean}}));
+            {"ranch", boolean}, {"collect", boolean},
+            {"seedMode", {{"type", "integer"}, {"minimum", 0}, {"maximum", 2}}},
+            {"seedItem", {{"type", "integer"}, {"minimum", 0}, {"maximum", INT32_MAX}}}});
+        schema["required"] = Json::array({"water", "harvest", "replant", "ranch", "collect"});
+        auto configured = c->config.Bind(host, "home-automation-settings", schema);
         if (!Succeeded(configured)) return configured;
         try { if (const auto saved = c->config.Read()) c->settings = saved->get<Settings>(); }
         catch (...) { c->core->log(c->core->user, CABBIRD_CORE_LOG_LEVEL_V1_WARNING,
@@ -327,6 +360,6 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
         descriptor->api_major != CABBIRD_PLUGIN_API_V1_MAJOR) return Status(CABBIRD_STATUS_V1_INVALID_ARGUMENT);
     *descriptor = {sizeof(*descriptor), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
         StringView("cabbird.home-automation"), StringView("Home Automation"),
-        StringView("Cabbird / Sakuya"), StringView("1.2.0+local.crafting.1"), Load, Start, Stop, Unload, Update, Draw};
+        StringView("Cabbird / Sakuya"), StringView("1.3.0+local.plans.1"), Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

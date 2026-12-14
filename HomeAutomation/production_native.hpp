@@ -24,7 +24,7 @@ struct Choice {
     std::vector<Material> materials;
 };
 struct Recipe {
-    int id{}, productItemId{}, limit{};
+    int id{}, productItemId{}, limit{}, productCount{1};
     bool locked{}, overLimit{}, needPet{};
     std::string name, unlock;
     std::vector<Material> fixed;
@@ -145,19 +145,43 @@ inline std::optional<Selection> CraftSelectionForOrder(const std::vector<Buildin
     const Recipe* selectedRecipe{};
     std::vector<int> selectedChoices;
     int selectedMaximum = -1;
+    bool selectedReady{};
     for (const auto& building : buildings) for (const auto& recipe : building.recipes) {
         if (recipe.productItemId != productItemId || recipe.locked || recipe.overLimit) continue;
         auto choices = DefaultChoices(recipe);
         const int maximum = Maximum(recipe, choices);
-        if (maximum <= selectedMaximum) continue;
+        const bool ready = Reason(building, recipe, choices, 1) == Block::None;
+        if (selectedRecipe && (ready < selectedReady || (ready == selectedReady && maximum <= selectedMaximum))) continue;
         selectedBuilding = &building;
         selectedRecipe = &recipe;
         selectedChoices = std::move(choices);
         selectedMaximum = maximum;
+        selectedReady = ready;
     }
     if (!selectedBuilding || !selectedRecipe) return std::nullopt;
-    const int units = selectedMaximum > 0 ? std::min(missing, selectedMaximum) : 1;
+    const int yield = std::max(1, selectedRecipe->productCount);
+    const int batches = 1 + (missing - 1) / yield;
+    const int units = selectedMaximum > 0 ? std::min(batches, selectedMaximum) : 1;
     return Selection{selectedBuilding->guid, selectedRecipe->id, units, std::move(selectedChoices)};
+}
+
+// Plans store requested batches; only a matching new game queue entry consumes a batch.
+inline std::optional<Selection> NextBatch(const std::vector<Building>& buildings, const Selection& target,
+                                          int remaining, int reserve) {
+    if (remaining <= 0) return std::nullopt;
+    const auto building = std::find_if(buildings.begin(), buildings.end(), [&](const Building& b) { return b.guid == target.building; });
+    if (building == buildings.end()) return std::nullopt;
+    const auto* recipe = FindRecipe(*building, target.recipe);
+    if (!recipe || Reason(*building, *recipe, target.choices, 1) != Block::None) return std::nullopt;
+    auto costs = Costs(*recipe, target.choices);
+    if (!costs) return std::nullopt;
+    int units = std::min({remaining, Maximum(*recipe, target.choices), 100000});
+    for (const auto& material : *costs)
+        units = std::min(units, std::max(0, material.have - std::max(0, reserve)) / material.per);
+    if (units <= 0) return std::nullopt;
+    auto batch = target;
+    batch.units = units;
+    return batch;
 }
 
 constexpr auto RewardUtil = "Lens.Gameplay.UI.Util.RewardUtil";
@@ -215,6 +239,13 @@ inline std::vector<Recipe> Recipes(Runtime& r, Object* module, int building) {
         recipe.needPet = r.Value<bool>(Call(r, row, "get_isNeedPet", "System.Boolean"));
         recipe.limit = r.Value<std::int32_t>(Call(r, module, "GetMaxCanProductNum", "System.Int32",
             {"System.Int32"}, {&recipe.id}));
+        const auto reward = Text(r, Call(r, row, "get_rewardId", "System.String"));
+        const auto first = reward.find('#');
+        const auto second = first == std::string::npos ? std::string::npos : reward.find('#', first + 1);
+        if (second != std::string::npos) {
+            try { recipe.productCount = std::max(1, std::stoi(reward.substr(second + 1))); }
+            catch (...) { recipe.productCount = 1; }
+        }
         recipe.fixed = Materials(r, module, Call(r, row, "get_material", "System.String"));
         for (auto group : r.Ints(Call(r, row, "get_materialSelect", "System.Collections.Generic.List<System.Int32>"), 16)) {
             std::vector<Choice> choices;
@@ -345,9 +376,11 @@ public:
     };
     enum class Confirmation { None, Waiting, Confirmed, Unknown };
     static bool IsNewOrder(const Pending& pending, const Building& building, const Order& order) {
-        return building.guid == pending.selection.building && !pending.before.contains(order.guid) &&
-            order.product == pending.selection.recipe;
+        return order.guid && building.guid == pending.selection.building && !pending.before.contains(order.guid) &&
+            order.product == pending.selection.recipe &&
+            static_cast<std::int64_t>(order.remaining) + order.done == pending.selection.units;
     }
+    [[nodiscard]] const std::optional<Pending>& PendingRequest() const { return pending_; }
     static bool ConfirmationExpired(Clock::time_point sent, Clock::time_point now) {
         return now - sent >= std::chrono::seconds(10);
     }

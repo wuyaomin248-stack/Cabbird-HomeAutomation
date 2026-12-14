@@ -11,19 +11,24 @@ namespace cabbird::plugins::production {
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Selection, building, recipe, units, choices)
 struct Settings {
     Selection selected;
-    bool autoCollect{};
+    bool autoCollect{}, collectPlan{true};
+    int reserve{};
+    std::vector<Selection> plan;
+    std::vector<int> planRemaining;
     bool operator==(const Settings&) const = default;
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, selected, autoCollect)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, selected, autoCollect, collectPlan, reserve, plan, planRemaining)
 
 class Panel final {
-    enum class Kind { Refresh, RefreshOrders, Start, Collect, FinishOrder, EndWait };
+    enum class Kind { Refresh, InspectOrders, RefreshOrders, Start, Collect, CollectAll, FinishOrder, EndWait, StartPlan, StopPlan };
     struct Command { Kind kind{}; Settings settings; std::uint32_t owner{}, orderGuid{}; bool force{}; };
     struct Shared {
         std::vector<Building> buildings;
         OrderBoard orderBoard;
+        std::vector<int> remaining;
         std::uint32_t owner{}, pendingSaleGuid{};
-        bool pending{}, unknown{}, saleUnknown{};
+        bool pending{}, unknown{}, saleUnknown{}, planRunning{};
+        std::uint64_t ordered{};
         std::string message, saleMessage, error;
         std::uint64_t version{};
     };
@@ -39,8 +44,13 @@ public:
         const auto integer = [](int low, int high) { return Json{{"type", "integer"}, {"minimum", low}, {"maximum", high}}; };
         const auto selected = ObjectSchema({{"building", integer(0, INT32_MAX)}, {"recipe", integer(0, INT32_MAX)},
             {"units", integer(1, 100000)}, {"choices", {{"type", "array"}, {"maxItems", 16}, {"items", integer(1, INT32_MAX)}}}});
-        const auto status = config_.Bind(host, "home-automation-production", ObjectSchema({
-            {"selected", selected}, {"autoCollect", {{"type", "boolean"}}}}));
+        auto schema = ObjectSchema({
+            {"selected", selected}, {"autoCollect", {{"type", "boolean"}}},
+            {"collectPlan", {{"type", "boolean"}}}, {"reserve", integer(0, 100000)},
+            {"plan", {{"type", "array"}, {"maxItems", 32}, {"items", selected}}}});
+        schema["properties"]["planRemaining"] = {{"type", "array"}, {"maxItems", 32}, {"items", integer(0, 100000)}};
+        schema["required"] = Json::array({"selected", "autoCollect"});
+        const auto status = config_.Bind(host, "home-automation-production", schema);
         if (!Succeeded(status)) return status;
         try { if (const auto json = config_.Read()) { auto saved = json->get<Settings>(); if (Valid(saved)) settings_ = std::move(saved); } }
         catch (...) { Log("Invalid production settings; using defaults"); }
@@ -54,8 +64,17 @@ public:
             work_.insert(work_.end(), inbox_.begin(), inbox_.end());
             inbox_.clear();
         }
+        const auto stopped = std::find_if(work_.rbegin(), work_.rend(), [](const Command& command) { return command.kind == Kind::StopPlan; });
+        if (stopped != work_.rend()) {
+            planRunning_ = false;
+            work_.erase(work_.begin(), stopped.base());
+            local_.planRunning = false;
+            ++local_.version;
+            std::scoped_lock lock(mutex_);
+            status_ = local_;
+        }
         const auto now = Clock::now();
-        if (work_.empty() && !(native_.PendingOrder() || pendingSaleGuid_ || run_.autoCollect || orderRefreshPending_)) return;
+        if (work_.empty() && !(native_.PendingOrder() || pendingSaleGuid_ || run_.autoCollect || orderRefreshPending_ || planRunning_)) return;
         if (work_.empty() && now < next_) return;
         static_cast<void>(il2cpp->with_runtime_v2(il2cpp->user, Work, this));
         std::scoped_lock lock(mutex_);
@@ -67,6 +86,9 @@ public:
         owner_ = 0;
         pendingSaleGuid_ = 0;
         orderRefreshPending_ = false;
+        planRunning_ = false;
+        planPending_.reset();
+        remaining_.clear();
         collected_.clear();
         run_ = {};
         local_ = {};
@@ -92,15 +114,31 @@ public:
                 outbox_.clear();
             }
         }
+        auto& deadline = orders ? refreshOrders_ : refresh_;
+        if (Clock::now() >= deadline) {
+            deadline = Clock::now() + std::chrono::seconds(3);
+            Send(orders ? Kind::InspectOrders : Kind::Refresh);
+        }
+        if (!shown_.planRunning && shown_.remaining.size() == settings_.plan.size() && !shown_.remaining.empty())
+            settings_.planRemaining = shown_.remaining;
         const auto before = settings_;
         if (orders) DrawOrdersContent(); else DrawContent();
         if (settings_ != before && Valid(settings_)) config_.Queue(Json(settings_));
     }
 private:
     static bool Valid(const Settings& s) {
-        return s.selected.building <= INT32_MAX && s.selected.recipe >= 0 && s.selected.units >= 1 &&
-            s.selected.units <= 100000 && s.selected.choices.size() <= 16 &&
-            std::all_of(s.selected.choices.begin(), s.selected.choices.end(), [](int id) { return id > 0; });
+        const auto valid = [](const Selection& selection) {
+            return selection.building <= INT32_MAX && selection.recipe >= 0 && selection.units >= 1 &&
+                selection.units <= 100000 && selection.choices.size() <= 16 &&
+                std::all_of(selection.choices.begin(), selection.choices.end(), [](int id) { return id > 0; });
+        };
+        return valid(s.selected) && s.reserve >= 0 && s.reserve <= 100000 && s.plan.size() <= 32 &&
+            (s.planRemaining.empty() || (s.planRemaining.size() == s.plan.size() &&
+                std::equal(s.planRemaining.begin(), s.planRemaining.end(), s.plan.begin(),
+                    [](int remaining, const Selection& target) { return remaining >= 0 && remaining <= target.units; }))) &&
+            std::all_of(s.plan.begin(), s.plan.end(), [&](const Selection& selection) {
+                return valid(selection) && selection.building && selection.recipe > 0;
+            });
     }
     std::string T(std::string_view key, std::string_view english) const { return text_->Text(key, english); }
     std::string F(std::string_view key, std::string_view english, std::initializer_list<std::string_view> args) const {
@@ -128,8 +166,8 @@ private:
     void Send(Kind kind, std::uint32_t orderGuid = 0, bool force = false) {
         if (outbox_.size() >= 8) return;
         outbox_.push_back({kind, settings_, shown_.owner, orderGuid, force});
-        if (kind == Kind::Start || kind == Kind::Collect || kind == Kind::FinishOrder ||
-            kind == Kind::EndWait)
+        if (kind == Kind::Start || kind == Kind::Collect || kind == Kind::CollectAll || kind == Kind::FinishOrder ||
+            kind == Kind::StartPlan || kind == Kind::StopPlan || kind == Kind::EndWait)
             awaiting_ = shown_.version;
     }
     void Read(Runtime& r) { local_.buildings = Snapshot(r); }
@@ -139,6 +177,7 @@ private:
     }
     void RequestOrderBoard(Runtime& r, bool force) {
         const auto now = Clock::now();
+        if (orderRefreshPending_) return;
         if (now < nextOrderRequest_) {
             local_.saleMessage = T("orders.refresh_wait", "Wait a moment before refreshing again");
             return;
@@ -155,12 +194,12 @@ private:
             local_.saleMessage = T("orders.refresh_blocked", "Orders cannot refresh right now");
             return;
         }
-        Call(r, module, "ReqExchangeOrderBoard", "System.Void", {"System.Action"}, {nullptr});
         nextOrderRequest_ = now + std::chrono::seconds(5);
         orderRefreshPending_ = true;
         orderRefreshStarted_ = now;
         refreshBoardBaseline_ = local_.orderBoard.updatedAt;
         local_.saleMessage = T("orders.refreshing", "Refreshing orders");
+        Call(r, module, "ReqExchangeOrderBoard", "System.Void", {"System.Action"}, {nullptr});
     }
     void DeliverOrder(Runtime& r, std::uint32_t guid) {
         if (pendingSaleGuid_) return;
@@ -184,7 +223,7 @@ private:
         if (!pendingSaleGuid_) return;
         if (local_.orderBoard.valid) {
             auto* order = FindExchangeOrder(local_.orderBoard.orders, pendingSaleGuid_);
-            if (!order || order->state != local_.orderBoard.unfinishedState) {
+            if (order && (order->state == local_.orderBoard.finishedState || order->state == local_.orderBoard.claimedState)) {
                 pendingSaleGuid_ = 0;
                 local_.saleUnknown = false;
                 local_.saleMessage = T("orders.delivered", "Order delivered");
@@ -197,53 +236,110 @@ private:
         }
     }
     void Execute(Runtime& r, const Command& command) {
-        if (!command.owner || command.owner != owner_) return;
+        if (command.kind == Kind::Refresh || command.kind == Kind::InspectOrders) {
+            run_.autoCollect = command.settings.autoCollect;
+            return;
+        }
+        if (!command.owner || command.owner != owner_ || !Valid(command.settings)) return;
+        if (command.kind == Kind::StopPlan) { planRunning_ = false; return; }
         if (command.kind == Kind::EndWait) {
             native_.Reset();
+            planRunning_ = false;
+            planPending_.reset();
             local_.unknown = false;
             local_.message.clear();
             return;
         }
-        run_ = command.settings;
-        if (command.kind == Kind::Refresh) return;
+        run_.autoCollect = command.settings.autoCollect;
+        if (command.kind == Kind::StartPlan) {
+            if (native_.PendingOrder() || planRunning_ || command.settings.plan.empty()) return;
+            run_ = command.settings;
+            remaining_ = run_.planRemaining;
+            if (remaining_.size() != run_.plan.size() || std::all_of(remaining_.begin(), remaining_.end(), [](int units) { return units == 0; })) {
+                remaining_.clear();
+                for (const auto& target : run_.plan) remaining_.push_back(target.units);
+            }
+            run_.planRemaining = remaining_;
+            static_cast<void>(config_.Queue(Json(run_)));
+            local_.ordered = 0;
+            planRunning_ = true;
+            local_.message.clear();
+            return;
+        }
         if (command.kind == Kind::RefreshOrders) { RequestOrderBoard(r, command.force); return; }
         if (command.kind == Kind::FinishOrder) { DeliverOrder(r, command.orderGuid); return; }
+        if (command.kind == Kind::CollectAll) {
+            if (!native_.PendingOrder()) for (const auto& entry : local_.buildings) Collect(r, entry);
+            return;
+        }
+        if (planRunning_ && command.kind == Kind::Start) return;
         auto* building = FindBuilding(local_.buildings, command.settings.selected.building);
         if (!building) { local_.message = T("craft.missing", "Selected building is no longer available"); return; }
         if (command.kind == Kind::Start) {
             const auto reason = native_.Start(r, *building, command.settings.selected);
             local_.unknown = false;
             local_.message = reason == Block::None ? T("craft.sent", "Order sent; checking the production queue") : BlockText(reason);
-        } else if (command.kind == Kind::Collect && building->ready && !native_.PendingOrder() &&
-                   State::CollectionDue(collected_[building->guid], Clock::now())) {
-            State::Collect(r, building->guid);
-            collected_[building->guid] = Clock::now() + std::chrono::seconds(8);
+        } else if (command.kind == Kind::Collect && building->ready && !native_.PendingOrder()) {
+            Collect(r, *building);
             local_.message = T("craft.collect_sent", "Collection requested");
         }
+    }
+    void Collect(Runtime& r, const Building& building) {
+        if (!building.ready || !State::CollectionDue(collected_[building.guid], Clock::now())) return;
+        // Record the deadline first: a throwing invocation may already have submitted the request.
+        collected_[building.guid] = Clock::now() + std::chrono::seconds(8);
+        State::Collect(r, building.guid);
+    }
+    void RunPlan(Runtime& r) {
+        if (!planRunning_ || native_.PendingOrder()) return;
+        bool outstanding{};
+        for (std::size_t i{}; i < run_.plan.size(); ++i) {
+            if (remaining_[i] <= 0) continue;
+            outstanding = true;
+            if (const auto batch = NextBatch(local_.buildings, run_.plan[i], remaining_[i], run_.reserve)) {
+                auto* building = FindBuilding(local_.buildings, batch->building);
+                planPending_ = i;
+                const auto reason = native_.Start(r, *building, *batch);
+                if (reason != Block::None) planPending_.reset();
+                return; // Stock and queues are read again before any further spend.
+            }
+        }
+        if (outstanding) return;
+        // With plan collection enabled, finish only once those stations have no queued output.
+        if (run_.collectPlan) for (const auto& target : run_.plan) {
+            auto* building = FindBuilding(local_.buildings, target.building);
+            if (building && (building->ready || !building->orders.empty())) return;
+        }
+        planRunning_ = false;
+        local_.message = T("craft.plan.done", "Production plan completed");
     }
     static CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
         auto& p = *static_cast<Panel*>(raw);
         try {
+            if (!api || api->struct_size < sizeof(*api) || api->api_version != 2) return Status(CABBIRD_STATUS_V1_UNAVAILABLE);
             Runtime runtime(*api, &p.metadata_);
+            if (home::IsLoading(runtime)) {
+                p.work_.clear();
+                p.next_ = Clock::now() + std::chrono::seconds(2);
+                return sdk::Ok();
+            }
             const auto owner = home::Owner(runtime);
             if (!owner) {
                 p.work_.clear();
-                p.local_.buildings.clear();
-                p.local_.orderBoard = {};
-                p.local_.owner = 0;
-                p.pendingSaleGuid_ = 0;
-                p.local_.pendingSaleGuid = 0;
-                p.orderRefreshPending_ = false;
-                p.local_.pending = p.native_.PendingOrder();
-                p.local_.error.clear();
-                ++p.local_.version;
+                p.native_.Reset(); p.planPending_.reset(); p.planRunning_ = false;
+                p.remaining_.clear(); p.collected_.clear(); p.owner_ = 0;
+                p.pendingSaleGuid_ = 0; p.orderRefreshPending_ = false;
+                const auto version = p.local_.version;
+                p.local_ = {}; p.local_.version = version + 1;
+                p.next_ = Clock::now() + std::chrono::seconds(2);
                 return sdk::Ok();
             }
             if (p.owner_ != owner) {
                 // A command from the previous account cannot spend this account's items.
                 if (p.owner_) p.work_.clear();
                 p.native_.Reset(); p.collected_.clear(); p.pendingSaleGuid_ = 0; p.owner_ = owner;
-                p.orderRefreshPending_ = false;
+                p.planPending_.reset(); p.planRunning_ = false; p.remaining_.clear();
+                p.orderRefreshPending_ = false; p.nextOrderRequest_ = {};
                 const auto version = p.local_.version;
                 p.local_ = {}; p.local_.owner = owner; p.local_.version = version;
                 std::scoped_lock lock(p.mutex_);
@@ -252,7 +348,7 @@ private:
             native::Require(owner != 0, "Home account is not active");
             p.Read(runtime);
             const bool orderWork = p.pendingSaleGuid_ || std::any_of(p.work_.begin(), p.work_.end(), [](const Command& c) {
-                return c.kind == Kind::RefreshOrders || c.kind == Kind::FinishOrder;
+                return c.kind == Kind::RefreshOrders || c.kind == Kind::InspectOrders || c.kind == Kind::FinishOrder;
             });
             if (orderWork || p.orderRefreshPending_) {
                 p.local_.orderBoard = SnapshotOrders(runtime);
@@ -260,9 +356,12 @@ private:
                 if (p.orderRefreshPending_ && p.local_.orderBoard.updatedAt > p.refreshBoardBaseline_) {
                     p.orderRefreshPending_ = false;
                     if (p.pendingSaleGuid_ && p.local_.saleUnknown) {
-                        p.pendingSaleGuid_ = 0;
-                        p.local_.saleUnknown = false;
-                        p.local_.saleMessage = p.T("orders.not_delivered", "Order remains open; review materials before submitting again");
+                        const auto* order = FindExchangeOrder(p.local_.orderBoard.orders, p.pendingSaleGuid_);
+                        if (order && order->state == p.local_.orderBoard.unfinishedState) {
+                            p.pendingSaleGuid_ = 0;
+                            p.local_.saleUnknown = false;
+                            p.local_.saleMessage = p.T("orders.not_delivered", "Order remains open; review materials before submitting again");
+                        }
                     }
                 } else if (p.orderRefreshPending_ && Clock::now() - p.orderRefreshStarted_ >= std::chrono::seconds(10)) {
                     p.orderRefreshPending_ = false;
@@ -270,23 +369,36 @@ private:
                 }
             }
             p.local_.pendingSaleGuid = p.pendingSaleGuid_;
+            bool confirmedThisTick{};
+            const int confirmedUnits = p.native_.PendingRequest() ? p.native_.PendingRequest()->selection.units : 0;
             const auto confirmation = p.native_.Confirm(p.local_.buildings, Clock::now());
             if (confirmation == State::Confirmation::Confirmed) {
+                if (p.planPending_ && *p.planPending_ < p.remaining_.size()) {
+                    p.remaining_[*p.planPending_] = std::max(0, p.remaining_[*p.planPending_] - confirmedUnits);
+                    p.run_.planRemaining = p.remaining_;
+                    static_cast<void>(p.config_.Queue(Json(p.run_)));
+                    p.local_.ordered += static_cast<std::uint64_t>(confirmedUnits);
+                }
+                p.planPending_.reset();
+                confirmedThisTick = true;
                 p.local_.message = p.T("craft.confirmed", "Order confirmed in the production queue");
                 p.local_.unknown = false;
             } else if (confirmation == State::Confirmation::Unknown) {
+                p.planRunning_ = false;
                 p.local_.message = p.T("craft.unknown", "Order not confirmed: check the game queue before ending the wait");
                 p.local_.unknown = true;
             }
-            // Commands remain sequential; a start cannot be sent twice before its queue appears.
-            for (const auto& command : p.work_) p.Execute(runtime, command);
-            const auto now = Clock::now();
-            if (p.run_.autoCollect && !p.native_.PendingOrder())
-                for (const auto& building : p.local_.buildings)
-                    if (building.ready && State::CollectionDue(p.collected_[building.guid], now)) {
-                        State::Collect(runtime, building.guid);
-                        p.collected_[building.guid] = now + std::chrono::seconds(8);
-                    }
+            // Process Stop even when an earlier operation fails.
+            std::exception_ptr failed;
+            for (const auto& command : p.work_)
+                try { p.Execute(runtime, command); } catch (...) { if (!failed) failed = std::current_exception(); }
+            if (failed) std::rethrow_exception(failed);
+            if (!p.native_.PendingOrder()) for (const auto& building : p.local_.buildings) {
+                const bool inPlan = p.planRunning_ && p.run_.collectPlan &&
+                    std::any_of(p.run_.plan.begin(), p.run_.plan.end(), [&](const Selection& target) { return target.building == building.guid; });
+                if (p.run_.autoCollect || inPlan) p.Collect(runtime, building);
+            }
+            if (!confirmedThisTick) p.RunPlan(runtime);
             p.local_.error.clear();
         } catch (const std::exception& error) {
             if (p.local_.error != error.what()) p.Log(error.what());
@@ -295,6 +407,8 @@ private:
         p.work_.clear();
         p.local_.pendingSaleGuid = p.pendingSaleGuid_;
         p.local_.pending = p.native_.PendingOrder();
+        p.local_.planRunning = p.planRunning_;
+        p.local_.remaining = p.remaining_;
         p.next_ = Clock::now() + std::chrono::seconds(2);
         ++p.local_.version;
         return sdk::Ok();
@@ -325,10 +439,48 @@ private:
         }
         return result;
     }
+    void DrawPlan() {
+        Heading(T("craft.plan.title", "Production plan"));
+        const bool editable = !shown_.planRunning && !awaiting_ && !shown_.pending;
+        if (shown_.planRunning) {
+            if (Button(T("craft.plan.stop", "Stop plan"))) Send(Kind::StopPlan);
+            SameLine();
+            Text(F("craft.plan.progress", "Confirmed {0} units", {std::to_string(shown_.ordered)}));
+        } else if (Button(T("craft.plan.start", "Run plan"), editable && !settings_.plan.empty())) Send(Kind::StartPlan);
+        if (editable) {
+            std::uint32_t reserve = static_cast<std::uint32_t>(settings_.reserve);
+            ui_->set_next_item_width(ui_->user, 120);
+            if (ui_->input_uint32(ui_->user, sdk::StringView(T("craft.plan.reserve", "Keep of each material")), &reserve, 1, 10))
+                settings_.reserve = static_cast<int>(std::min<std::uint32_t>(reserve, 100000));
+            int collect = settings_.collectPlan;
+            if (ui_->checkbox(ui_->user, sdk::StringView(T("craft.plan.collect", "Collect plan output")), &collect)) settings_.collectPlan = collect != 0;
+        }
+        for (std::size_t i{}; i < settings_.plan.size(); ++i) {
+            const auto& target = settings_.plan[i];
+            auto* building = FindBuilding(shown_.buildings, target.building);
+            const auto* recipe = building ? FindRecipe(*building, target.recipe) : nullptr;
+            const int remaining = i < shown_.remaining.size() ? shown_.remaining[i] : target.units;
+            Text(F("craft.plan.row", "{0} / {1} / {2} batches / {3} left",
+                {building ? building->name : std::to_string(target.building), recipe ? recipe->name : std::to_string(target.recipe),
+                 std::to_string(target.units), std::to_string(remaining)}));
+            if (recipe && shown_.planRunning && remaining > 0) {
+                auto reason = Reason(*building, *recipe, target.choices, 1);
+                if (reason != Block::None) Text(BlockText(reason, recipe));
+                else if (!NextBatch(shown_.buildings, target, remaining, settings_.reserve))
+                    Text(T("craft.plan.reserved", "Material reserve leaves no available batch"));
+            }
+            if (editable && Button(T("craft.plan.remove", "Remove") + "##plan-remove-" + std::to_string(i))) {
+                settings_.plan.erase(settings_.plan.begin() + static_cast<std::ptrdiff_t>(i));
+                if (settings_.planRemaining.size() > i)
+                    settings_.planRemaining.erase(settings_.planRemaining.begin() + static_cast<std::ptrdiff_t>(i));
+                break;
+            }
+        }
+        ui_->separator(ui_->user);
+    }
     void DrawContent() {
         const auto now = Clock::now();
         if (!shown_.owner) {
-            if (now >= refresh_) { refresh_ = now + std::chrono::seconds(3); Send(Kind::Refresh); }
             Text(T("craft.home_unavailable", "Home account is not active"));
             return;
         }
@@ -341,10 +493,14 @@ private:
             Send(Kind::Refresh);
         }
         if (awaiting_ && *awaiting_ != shown_.version) awaiting_.reset();
-        const bool busy = awaiting_.has_value() || shown_.pending;
+        const bool busy = awaiting_.has_value() || shown_.pending || shown_.planRunning;
+        SameLine();
+        if (Button(T("craft.collect_all", "Collect all stations"), !shown_.pending && !awaiting_ &&
+            std::any_of(shown_.buildings.begin(), shown_.buildings.end(), [](const Building& b) { return b.ready; }))) Send(Kind::CollectAll);
         if (!shown_.error.empty()) Text(F("craft.error", "Error: {0}", {shown_.error}));
         if (!shown_.message.empty()) Text(shown_.message);
         if (shown_.unknown && Button(T("craft.end_wait", "End confirmation wait"), !awaiting_)) Send(Kind::EndWait);
+        DrawPlan();
         if (shown_.buildings.empty()) { Text(T("craft.no_building", "Build a furnace or workbench first")); return; }
         auto& selected = settings_.selected;
         auto* building = FindBuilding(shown_.buildings, selected.building);
@@ -435,6 +591,15 @@ private:
         const auto reason = Reason(*building, *recipe, selected.choices, selected.units);
         if (reason != Block::None) Text(BlockText(reason, recipe));
         if (Button(T("craft.start", "Start production"), !busy && reason == Block::None)) Send(Kind::Start);
+        SameLine();
+        if (Button(T("craft.plan.add", "Add to plan"), !busy && !recipe->locked && settings_.plan.size() < 32)) {
+            if (settings_.planRemaining.size() != settings_.plan.size()) {
+                settings_.planRemaining.clear();
+                for (const auto& target : settings_.plan) settings_.planRemaining.push_back(target.units);
+            }
+            settings_.plan.push_back(selected);
+            settings_.planRemaining.push_back(selected.units);
+        }
         EndSection();
         if (!BeginSection("craft-production-queue")) return;
         Heading(T("craft.section.queue", "Production queue"));
@@ -543,13 +708,15 @@ private:
     std::vector<Command> inbox_, outbox_, work_;
     std::array<char, 96> filter_{};
     std::optional<std::uint64_t> awaiting_;
-    bool orderFetchQueued_{}, orderRefreshPending_{}, selectProductionTab_{};
+    bool orderFetchQueued_{}, orderRefreshPending_{}, selectProductionTab_{}, planRunning_{};
     std::uint32_t orderFetchOwner_{}, pendingSaleGuid_{};
     double refreshBoardBaseline_{};
-    Clock::time_point refresh_{}, next_{}, nextOrderRequest_{}, saleStarted_{}, orderRefreshStarted_{};
+    Clock::time_point refresh_{}, refreshOrders_{}, next_{}, nextOrderRequest_{}, saleStarted_{}, orderRefreshStarted_{};
     native::Cache metadata_;
     State native_;
     Settings run_;
+    std::vector<int> remaining_;
+    std::optional<std::size_t> planPending_;
     std::uint32_t owner_{};
     std::map<std::uint32_t, Clock::time_point> collected_;
 };
